@@ -293,6 +293,8 @@ type proxifier struct {
 
 	extc *rpn.BaseClient // external wg registration, never changes
 
+	netbirdIFaces func() string // platform interface description provider, may be nil
+
 	lastWinErr core.Volatile[error] // win registration error
 }
 
@@ -346,6 +348,10 @@ func NewProxifier(pctx context.Context, l3 string, mtu int, c protect.Controller
 	pxr.uidPins = core.NewSieve2K[string, netip.AddrPort, string](pctx, "proxies.uidPins", pintimeout)
 
 	pxr.extc = rpn.NewExtClient(pxr.base)
+
+	if p, ok := c.(interface{ NetBirdIFaces() string }); ok && p != nil {
+		pxr.netbirdIFaces = p.NetBirdIFaces
+	}
 
 	pxr.add(pxr.exit)     // fixed
 	pxr.add(pxr.base)     // fixed

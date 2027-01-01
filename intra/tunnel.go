@@ -59,6 +59,11 @@ var (
 type Bridge interface {
 	Listener
 	Controller
+
+	// NetBirdIFaces returns interface descriptions for NetBird ICE candidates,
+	// as lines of "name index mtu up broadcast loopback p2p multicast | cidr...".
+	// An empty string disables local candidate discovery (relay fallback).
+	NetBirdIFaces() string
 }
 
 // Listener receives usage statistics when a UDP or TCP socket is closed,

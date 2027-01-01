@@ -327,6 +327,8 @@ type Proxies interface {
 	// where scheme is "http" or "socks5", usr and/or pwd are optional
 	// port is the port number, and domain.tld could also be ip address.
 	AddProxy(id, url string) (Proxy, error)
+	// AddNetBirdProxy starts an embedded NetBird peer and adds it as a proxy.
+	AddNetBirdProxy(id string, cfg *NetBirdConfig) (Proxy, error)
 	// Remove removes a transport from this multi-transport.
 	RemoveProxy(id string) bool
 	// HasProxy returns true if a proxy with the given id is registered.
