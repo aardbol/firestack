@@ -17,6 +17,8 @@ type fakeNetBirdClient struct {
 	serverConn  net.Conn
 	dnsInfo     embed.DNSInfo
 	dnsErr      error
+	routes      []string
+	routesErr   error
 	runErr      error
 	stopCalls   int
 	stopErr     error
@@ -35,6 +37,10 @@ func (f *fakeNetBirdClient) Dial(_ context.Context, network, address string) (ne
 
 func (f *fakeNetBirdClient) DNSInfo() (embed.DNSInfo, error) {
 	return f.dnsInfo, f.dnsErr
+}
+
+func (f *fakeNetBirdClient) Routes() ([]string, error) {
+	return f.routes, f.routesErr
 }
 
 func (f *fakeNetBirdClient) RunErr() error { return f.runErr }
@@ -170,5 +176,28 @@ func TestNetBirdProxyNoDNSOnInfoError(t *testing.T) {
 	}
 	if got := p.DNSSearchDomains(); len(got) != 0 {
 		t.Fatalf("DNSSearchDomains = %v, want empty", got)
+	}
+}
+
+func TestNetBirdProxyRouterClaimsOnlyNetbirdRoutes(t *testing.T) {
+	fake := &fakeNetBirdClient{routes: []string{"100.125.0.0/16", "10.10.0.0/16"}}
+	p, err := newNetBirdProxyWithClient(context.Background(), "nb", "addr", fake)
+	if err != nil {
+		t.Fatalf("newNetBirdProxyWithClient: %v", err)
+	}
+	if !p.Contains("", "100.125.13.220") {
+		t.Fatal("overlay IP not claimed")
+	}
+	if p.Contains("", "8.8.8.8") {
+		t.Fatal("public IP unexpectedly claimed")
+	}
+	if got, err := p.Next("", "100.125.13.220"); err != nil || got != "100.125.0.0/16" {
+		t.Fatalf("Next = %q, %v; want 100.125.0.0/16", got, err)
+	}
+	if _, err := p.Next("", "8.8.8.8"); err == nil {
+		t.Fatal("Next for public IP unexpectedly succeeded")
+	}
+	if !p.Reaches("100.125.13.220:22") || p.Reaches("8.8.8.8:443") {
+		t.Fatal("Reaches route matching wrong")
 	}
 }

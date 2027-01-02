@@ -9,12 +9,17 @@ package ipn
 import (
 	"context"
 	"net"
+	"net/netip"
+	"slices"
+	"sort"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	x "github.com/celzero/firestack/intra/backend"
 	"github.com/celzero/firestack/intra/core"
+	"github.com/celzero/firestack/intra/dialers"
 	"github.com/celzero/firestack/intra/log"
 	"github.com/celzero/firestack/intra/protect"
 	"github.com/netbirdio/netbird/client/embed"
@@ -31,6 +36,7 @@ const (
 type nbClient interface {
 	Dial(ctx context.Context, network, address string) (net.Conn, error)
 	DNSInfo() (embed.DNSInfo, error)
+	Routes() ([]string, error)
 	RunErr() error
 	Stop(ctx context.Context) error
 }
@@ -67,6 +73,9 @@ type netbird struct {
 	status   atomic.Int32
 	lastdial atomic.Int64
 	lastaddr atomic.Pointer[string]
+
+	routes   atomic.Pointer[[]netip.Prefix]
+	routesAt atomic.Int64
 }
 
 var _ Proxy = (*netbird)(nil)
@@ -134,9 +143,105 @@ func newNetBirdProxyWithClient(pctx context.Context, id, addr string, client nbC
 	h.setSince(now())
 	h.hdl = core.Loc(h)
 	h.dhdl = core.Loc(h)
+	h.refreshRoutes(true)
 	log.I("proxy: netbird: created %s (%s)", id, addr)
 	return h, nil
 }
+
+const netbirdRoutesTTL = 30 * time.Second
+
+func (h *netbird) refreshRoutes(force bool) []netip.Prefix {
+	nowms := now()
+	if !force {
+		if cur := h.routes.Load(); cur != nil && len(*cur) > 0 &&
+			nowms-h.routesAt.Load() < netbirdRoutesTTL.Milliseconds() {
+			return *cur
+		}
+	}
+	raw, err := h.client.Routes()
+	if err != nil {
+		log.W("proxy: netbird: %s routes: %v", h.id, err)
+		if cur := h.routes.Load(); cur != nil {
+			return *cur
+		}
+		return nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	seen := make(map[netip.Prefix]struct{}, len(raw))
+	for _, s := range raw {
+		var pref netip.Prefix
+		if p, perr := netip.ParsePrefix(s); perr == nil {
+			pref = p.Masked()
+		} else if a, aerr := netip.ParseAddr(s); aerr == nil {
+			a = a.Unmap()
+			bits := 128
+			if a.Is4() {
+				bits = 32
+			}
+			pref = netip.PrefixFrom(a, bits)
+		} else {
+			continue
+		}
+		if _, ok := seen[pref]; ok {
+			continue
+		}
+		seen[pref] = struct{}{}
+		prefixes = append(prefixes, pref)
+	}
+	sort.Slice(prefixes, func(i, j int) bool {
+		return prefixes[i].Bits() > prefixes[j].Bits()
+	})
+	h.routes.Store(&prefixes)
+	h.routesAt.Store(nowms)
+	return prefixes
+}
+
+func (h *netbird) matchRoute(ip netip.Addr) (netip.Prefix, bool) {
+	ip = ip.Unmap()
+	for _, p := range h.refreshRoutes(false) {
+		if p.Contains(ip) {
+			return p, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+// Contains implements x.Router. Only NetBird overlay and routed prefixes are claimed.
+func (h *netbird) Contains(_, ippOrCidr string) bool {
+	p, err := core.IP2Cidr2(ippOrCidr)
+	if err != nil {
+		return false
+	}
+	_, ok := h.matchRoute(p.Addr())
+	return ok
+}
+
+// Next implements x.Router.
+func (h *netbird) Next(_, ippOrCidr string) (string, error) {
+	p, err := core.IP2Cidr2(ippOrCidr)
+	if err != nil {
+		return "", err
+	}
+	if route, ok := h.matchRoute(p.Addr()); ok {
+		return route.String(), nil
+	}
+	return "", syscall.EHOSTUNREACH
+}
+
+// Reaches implements x.Router.
+func (h *netbird) Reaches(hostportOrIPPortCsv string) bool {
+	if len(hostportOrIPPortCsv) <= 0 {
+		return true
+	}
+	ips := dialers.For(hostportOrIPPortCsv)
+	return slices.ContainsFunc(ips, func(ip netip.Addr) bool {
+		_, ok := h.matchRoute(ip)
+		return ok
+	})
+}
+
+// Self implements x.Router.
+func (h *netbird) Self(string) bool { return false }
 
 // Handle implements Proxy.
 func (h *netbird) Handle() uint64 { return h.hdl }

@@ -159,6 +159,6 @@ require (
 
 tool golang.org/x/mobile/cmd/gobind
 
-replace github.com/netbirdio/netbird => github.com/aardbol/netbird v0.86.0-rc.1.0.20270101180056-3cb389f38a48
+replace github.com/netbirdio/netbird => github.com/aardbol/netbird v0.86.0-rc.1.0.20270102090910-bad9b8734b14
 
 replace github.com/cloudflare/circl => codeberg.org/cunicu/circl v0.0.0-20230801113412-fec58fc7b5f6
